@@ -1,10 +1,10 @@
 import os
 import argparse
 
+from call_function import available_functions
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-from google.genai.types import GenerateContentConfig
 from prompts import system_prompt
 
 
@@ -35,6 +35,7 @@ def main():
         , config=types.GenerateContentConfig(
             system_instruction=system_prompt
             ,temperature=0
+            , tools=[available_functions]
         ),
     )
 
@@ -47,6 +48,11 @@ def main():
         print(f"User prompt: {messages[0].parts[0].text}")
         print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
         print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
+
+    function_calls = response.function_calls
+    if function_calls is not None:
+        for function_call in function_calls:
+            print(f"Calling function: {function_call.name}({function_call.args})")
 
     print(f"Response: \n {response.text}")
 
