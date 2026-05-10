@@ -1,5 +1,6 @@
 import os
 import argparse
+import sys
 
 from call_function import available_functions, call_function
 from dotenv import load_dotenv
@@ -10,14 +11,30 @@ from prompts import system_prompt
 
 load_dotenv()
 api_key = os.environ.get("GEMINI_API_KEY")
-client = genai.Client(api_key=api_key)
 
 
 if api_key is None:
     raise RuntimeError("API key is required")
 
+client = genai.Client(api_key=api_key)
+
+# Assignment step 1:
+# Put the model-calling logic in its own function.
+# This lets the agent loop call Gemini multiple times later.
+def generate_content(messages):
+    return client.models.generate_content(
+        model='gemini-2.5-flash'
+        , contents=messages
+        , config=types.GenerateContentConfig(
+            system_instruction=system_prompt
+            , temperature=0
+            , tools=[available_functions]
+        ),
+    )
+
 def main():
-    print("Hello from aiagent!")
+
+    print("ai-agent is running!")
 
     parser = argparse.ArgumentParser(description="Chatbot")
     parser.add_argument("user_prompt", type=str, help="User prompt")
@@ -26,77 +43,75 @@ def main():
     is_verbose = args.verbose
     messages = [types.Content(role="user", parts=[types.Part(text=args.user_prompt)])]
 
-    # user_prompt = args.user_prompt
-    # user_prompt = "1 good word"
+    # Let the agent call Gemini multiple times.
+    # Limit it so it cannot loop forever.
+    for _ in range(30): # 20
+        # Call Gemini using the helper function we made.
+        response = generate_content(messages)
 
-    response = client.models.generate_content(
-        model='gemini-2.5-flash'
-        , contents=messages
-        , config=types.GenerateContentConfig(
-            system_instruction=system_prompt
-            ,temperature=0
-            , tools=[available_functions]
-        ),
-    )
+        if response.usage_metadata is None:
+            raise RuntimeError("Error: api called failed")
 
-    # print(response.text)
+        # Add Gemini's response candidates to the conversation history.
+        # This lets Gemini remember what it already asked to do.
+        if response.candidates:
+            for candidate in response.candidates:
+                messages.append(candidate.content)
 
-    if response.usage_metadata is None:
-        raise RuntimeError("Error: api called failed")
 
-    if is_verbose:
-        print(f"User prompt: {messages[0].parts[0].text}")
-        print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
-        print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
+        if is_verbose:
+            print(f"User prompt: {messages[0].parts[0].text}")
+            print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
+            print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
 
-    # Assignment step 10.4:
-    # Create a list to store function response parts.
-    # This will be used in a later lesson.
-    function_response_parts = []
 
-    # Assignment step 10:
-    # If Gemini requested one or more function calls, execute them.
-    if response.function_calls:
+        # If Gemini did not ask for a function call, it is done.
+        func_call = response.function_calls
+        if not func_call:
+            print("Final response:")
 
-        # Assignment step 10:
-        # Loop through each requested function call.
-        for function_call_part in response.function_calls:
+            # it means Gemini has a final answer for the user.
+            print(response.text)
+            return
 
-            # Assignment step 10:
-            # Actually call the real Python function through our call_function helper.
+        # Collect the function results from this loop iteration.
+        function_responses  = []
+        for function_call_part in func_call:
             function_call_result = call_function(function_call_part, is_verbose)
 
-            # Assignment step 10.1:
-            # Make sure call_function returned at least one part.
+            # Validate that the function result has parts.
             if not function_call_result.parts:
                 raise Exception("Function call result has no parts")
 
-            # Assignment step 10.2:
-            # Get the function_response object from the first returned part.
+            # Get the actual function_response object.
             function_response = function_call_result.parts[0].function_response
 
-            # Assignment step 10.2:
-            # Make sure the function_response exists.
+            # Validate that function_response exists.
             if function_response is None:
                 raise Exception("Function call result has no function_response")
 
-            # Assignment step 10.3:
-            # Make sure the actual response dictionary exists.
             if function_response.response is None:
                 raise Exception("Function call result has no response")
 
-            # Assignment step 10.4:
-            # Save the function response part for later use.
-            function_response_parts.append(function_call_result.parts[0])
+            # Save the function result part so Gemini can see it next iteration.
+            function_responses.append(function_call_result.parts[0])
 
-            # Assignment step 10.5:
-            # In verbose mode, print the function result.
+            # In verbose mode, show the function result.
             if is_verbose:
                 print(f"-> {function_response.response}")
-    else:
-        print(f"Response: \n {response.text}")
 
+        # Add the function results back into the conversation history.
+        # This is what lets Gemini see the output of the tools it requested.
+        messages.append(
+            types.Content(
+                role="user",
+                parts=function_responses,
+            )
+        )
 
+    # If we reach this point, the agent never finished.
+    print("Error: reached maximum number of iterations without a final response")
+    sys.exit(1)
 
 
 if __name__ == "__main__":
